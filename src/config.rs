@@ -2,6 +2,7 @@ use std::{fs::File, io::Read as _};
 
 use directories::ProjectDirs;
 use serde::Deserialize;
+use tower_lsp::lsp_types;
 use tracing::info;
 
 use crate::{
@@ -31,6 +32,9 @@ pub struct Repository {
     #[serde(default)]
     pub scopes: Vec<CommitElementDefinition>,
 
+    #[serde(default)]
+    pub lint: LintConfig,
+
     pub issue_tracker_type: Option<IssueTrackerType>,
     pub issue_tracker_url: Option<String>,
 }
@@ -40,6 +44,74 @@ pub struct CommitElementDefinition {
     pub name: String,
     pub summary: String,
     pub description: String,
+    #[serde(default)]
+    pub scope: ScopeRequirement,
+}
+
+#[derive(Deserialize, Debug, Clone, Default, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum ScopeRequirement {
+    Required,
+    #[default]
+    Optional,
+    Disallowed,
+}
+
+#[derive(Deserialize, Debug, Clone, Default)]
+pub struct LintConfig {
+    #[serde(default)]
+    pub severity: LintSeverityConfig,
+}
+
+#[derive(Deserialize, Debug, Clone, Copy)]
+#[serde(rename_all = "lowercase")]
+pub enum CommitSeverity {
+    Error,
+    Warning,
+    Information,
+    Hint,
+}
+
+impl From<CommitSeverity> for lsp_types::DiagnosticSeverity {
+    fn from(sev: CommitSeverity) -> Self {
+        match sev {
+            CommitSeverity::Error => Self::ERROR,
+            CommitSeverity::Warning => Self::WARNING,
+            CommitSeverity::Information => Self::INFORMATION,
+            CommitSeverity::Hint => Self::HINT,
+        }
+    }
+}
+
+macro_rules! lints {
+    ($( $field:ident: $default:expr ),* $(,)?) => {
+        pastey::paste! {
+            #[derive(Deserialize, Debug, Clone, Copy)]
+            pub struct LintSeverityConfig {
+                $(
+                    #[serde(default = "default_" $field)]
+                    pub $field: CommitSeverity,
+                )*
+            }
+
+            impl Default for LintSeverityConfig {
+                fn default() -> Self {
+                    Self {
+                        $($field: [<default_ $field>](),)*
+                    }
+                }
+            }
+
+            $(fn [<default_ $field>]() -> CommitSeverity { $default })*
+        }
+    };
+}
+
+lints! {
+    malformed_header: CommitSeverity::Error,
+    unknown_type: CommitSeverity::Warning,
+    missing_scope: CommitSeverity::Hint,
+    unknown_scope: CommitSeverity::Warning,
 }
 
 impl User {

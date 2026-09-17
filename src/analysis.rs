@@ -1,20 +1,25 @@
 use std::fmt::Display;
 
-use tower_lsp::lsp_types::{self, Position, Range};
+use tower_lsp::lsp_types::{self, DiagnosticSeverity, Position, Range};
 use tracing::info;
 
 use crate::{
-    config::{self, CommitElementDefinition},
+    config::{self, CommitElementDefinition, ScopeRequirement},
     regex,
 };
 
 pub struct State {
     config: config::Repository,
-
     lines: Vec<String>,
+    header: Option<ParsedHeader>,
+}
 
-    ty: Option<Range>,
-    scope: Option<Range>,
+struct ParsedHeader {
+    ty: String,
+    scope: Option<String>,
+    // is_breaking: bool,
+    ty_range: Range,
+    scope_range: Option<Range>,
 }
 
 impl State {
@@ -22,24 +27,93 @@ impl State {
         Self {
             config,
             lines: Vec::new(),
-            ty: None,
-            scope: None,
+            header: None,
         }
     }
 
     pub fn update_text(&mut self, new_text: &str) {
         self.lines = new_text.lines().map(ToOwned::to_owned).collect();
 
-        if let Some(header) = self.lines.first()
-            && let Some((ty, scope, _breaking)) = parse_header(header) {
-                self.ty = Some(self.partial_line(0, substr_offset(header, ty)));
+        self.header = None;
+        if let Some(header_line) = self.lines.first()
+            && let Some((ty, scope, _breaking)) = parse_header(header_line)
+        {
+            let ty_range = self.partial_line(0, substr_offset(header_line, ty));
+            let scope_range =
+                scope.map(|txt| self.partial_line(0, substr_offset(header_line, txt)));
 
-                self.scope = scope.map(|txt| self.partial_line(0, substr_offset(header, txt)));
-            }
+            self.header = Some(ParsedHeader {
+                ty: ty.to_owned(),
+                scope: scope.map(ToOwned::to_owned),
+                // is_breaking: breaking,
+                ty_range,
+                scope_range,
+            });
+        }
     }
 
     pub fn all_diagnostics(&self) -> Vec<Diagnostic> {
         let mut diagnostics = Vec::new();
+        let severity = &self.config.lint.severity;
+
+        if self.lines.is_empty() {
+            return diagnostics;
+        }
+
+        if let Some(header) = &self.header {
+            let type_known = self.config.types.iter().any(|t| t.name == header.ty);
+            if !type_known {
+                let sev = severity.unknown_type.into();
+                let allowed: Vec<_> = self.config.types.iter().map(|t| t.name.as_str()).collect();
+                let msg = if allowed.is_empty() {
+                    format!("Unknown type '{}'", header.ty)
+                } else {
+                    format!(
+                        "Unknown type '{}'. Allowed: {}",
+                        header.ty,
+                        allowed.join(", ")
+                    )
+                };
+                diagnostics.push(Diagnostic::with_severity(header.ty_range, msg, sev));
+            } else {
+                let type_def = self.config.types.iter().find(|t| t.name == header.ty);
+                if let Some(type_def) = type_def
+                    && type_def.scope == ScopeRequirement::Required
+                {
+                    let sev = severity.missing_scope.into();
+                    diagnostics.push(Diagnostic::with_severity(
+                        header.ty_range,
+                        format!("Scope is required for type '{}'", header.ty),
+                        sev,
+                    ));
+                }
+            }
+
+            if let (Some(scope_name), Some(scope_range)) = (&header.scope, &header.scope_range) {
+                let scope_known = self.config.scopes.iter().any(|s| s.name == *scope_name);
+                if !scope_known {
+                    let sev = severity.unknown_scope.into();
+                    let allowed: Vec<_> =
+                        self.config.scopes.iter().map(|s| s.name.as_str()).collect();
+                    let msg = if allowed.is_empty() {
+                        format!("Unknown scope '{scope_name}'")
+                    } else {
+                        format!(
+                            "Unknown scope '{scope_name}'. Allowed: {}",
+                            allowed.join(", ")
+                        )
+                    };
+                    diagnostics.push(Diagnostic::with_severity(*scope_range, msg, sev));
+                }
+            }
+        } else {
+            let sev = severity.malformed_header.into();
+            diagnostics.push(Diagnostic::with_severity(
+                self.full_line(0),
+                "Line 1 does not match conventional commit format (expected 'type(scope): subject')",
+                sev,
+            ));
+        }
 
         if self.lines.len() > 1 && !self.lines[1].is_empty() && !self.lines[1].starts_with('#') {
             diagnostics.push(Diagnostic::new(
@@ -88,12 +162,16 @@ impl State {
                     return None;
                 };
                 ItemKind::Ref(id)
-            } else if Some(range) == self.ty {
-                ItemKind::Ty
-            } else if Some(range) == self.scope {
-                ItemKind::Scope
+            } else if let Some(header) = &self.header {
+                if range == header.ty_range {
+                    ItemKind::Ty
+                } else if Some(range) == header.scope_range {
+                    ItemKind::Scope
+                } else {
+                    // TODO(texel, 2024-05-19): determine other types
+                    return None;
+                }
             } else {
-                // TODO(texel, 2024-05-19): determine other types
                 return None;
             }
         };
@@ -109,13 +187,22 @@ impl State {
     }
 
     pub fn commit_type_info(&self) -> Option<CommitElementDefinition> {
-        let ty = self.get_text(self.ty?);
-        self.config.types.iter().find(|t| t.name == ty).cloned()
+        let header = self.header.as_ref()?;
+        self.config
+            .types
+            .iter()
+            .find(|t| t.name == header.ty)
+            .cloned()
     }
 
     pub fn commit_scope_info(&self) -> Option<CommitElementDefinition> {
-        let ty = self.get_text(self.scope?);
-        self.config.scopes.iter().find(|t| t.name == ty).cloned()
+        let header = self.header.as_ref()?;
+        let scope = header.scope.as_ref()?;
+        self.config
+            .scopes
+            .iter()
+            .find(|t| t.name == *scope)
+            .cloned()
     }
 
     pub fn get_commit_types(&self) -> &[CommitElementDefinition] {
@@ -190,6 +277,7 @@ fn substr_offset<'needle, 'haystack: 'needle>(
     delta..delta + contained.len()
 }
 
+#[derive(Debug)]
 pub struct Diagnostic {
     inner: lsp_types::Diagnostic,
 }
@@ -202,7 +290,27 @@ impl Diagnostic {
                 severity: None,
                 code: None,
                 code_description: None,
-                source: None,
+                source: Some("commit-lsp".to_owned()),
+                message: message.to_string(),
+                related_information: None,
+                tags: None,
+                data: None,
+            },
+        }
+    }
+
+    pub fn with_severity(
+        range: Range,
+        message: impl ToString,
+        severity: DiagnosticSeverity,
+    ) -> Self {
+        Self {
+            inner: lsp_types::Diagnostic {
+                range,
+                severity: Some(severity),
+                code: None,
+                code_description: None,
+                source: Some("commit-lsp".to_owned()),
                 message: message.to_string(),
                 related_information: None,
                 tags: None,
@@ -364,5 +472,241 @@ mod test {
         let inner = &outer[6..];
 
         assert_eq!(substr_offset(outer, inner), 6..12);
+    }
+
+    fn make_type(name: &str) -> CommitElementDefinition {
+        CommitElementDefinition {
+            name: name.to_owned(),
+            summary: String::new(),
+            description: String::new(),
+            scope: ScopeRequirement::default(),
+        }
+    }
+
+    fn make_type_with_scope(name: &str, scope: ScopeRequirement) -> CommitElementDefinition {
+        CommitElementDefinition {
+            name: name.to_owned(),
+            summary: String::new(),
+            description: String::new(),
+            scope,
+        }
+    }
+
+    fn make_scope(name: &str) -> CommitElementDefinition {
+        CommitElementDefinition {
+            name: name.to_owned(),
+            summary: String::new(),
+            description: String::new(),
+            scope: ScopeRequirement::default(),
+        }
+    }
+
+    fn state_with_config(text: &str, config: config::Repository) -> State {
+        let mut state = State::new(config);
+        state.update_text(text);
+        state
+    }
+
+    #[test]
+    fn test_diagnostic_malformed_header() {
+        let config = config::Repository {
+            types: vec![make_type("feat")],
+            ..Default::default()
+        };
+        let state = state_with_config("not a commit header", config);
+        let diags = state.all_diagnostics();
+
+        assert_eq!(diags.len(), 1);
+        assert!(
+            diags[0]
+                .inner
+                .message
+                .contains("conventional commit format")
+        );
+        assert_eq!(diags[0].inner.severity, Some(DiagnosticSeverity::WARNING));
+        assert_eq!(diags[0].inner.source.as_deref(), Some("commit-lsp"));
+    }
+
+    #[test]
+    fn test_diagnostic_unknown_type() {
+        let config = config::Repository {
+            types: vec![make_type("feat"), make_type("fix")],
+            ..Default::default()
+        };
+        let state = state_with_config("perf: optimize stuff", config);
+        let diags = state.all_diagnostics();
+
+        let unknown = diags
+            .iter()
+            .find(|d| d.inner.message.contains("Unknown type"))
+            .expect("should have unknown type diagnostic");
+
+        assert!(unknown.inner.message.contains("'perf'"));
+        assert!(unknown.inner.message.contains("feat, fix"));
+        assert_eq!(unknown.inner.severity, Some(DiagnosticSeverity::ERROR));
+    }
+
+    #[test]
+    fn test_diagnostic_unknown_type_with_empty_config() {
+        let state = state_with_config("feat: new feature", Default::default());
+        let diags = state.all_diagnostics();
+
+        let unknown = diags
+            .iter()
+            .find(|d| d.inner.message.contains("Unknown type"))
+            .expect("should have unknown type diagnostic when no types configured");
+
+        assert!(unknown.inner.message.contains("'feat'"));
+        assert!(!unknown.inner.message.contains("Allowed:"));
+    }
+
+    #[test]
+    fn test_diagnostic_missing_scope_required() {
+        let config = config::Repository {
+            types: vec![make_type_with_scope("feat", ScopeRequirement::Required)],
+            scopes: vec![make_scope("lsp")],
+            ..Default::default()
+        };
+        let state = state_with_config("feat: new feature", config);
+        let diags = state.all_diagnostics();
+
+        let missing = diags
+            .iter()
+            .find(|d| d.inner.message.contains("Scope is required"))
+            .expect("should have missing scope diagnostic");
+
+        assert!(missing.inner.message.contains("'feat'"));
+        assert_eq!(missing.inner.severity, Some(DiagnosticSeverity::ERROR));
+    }
+
+    #[test]
+    fn test_diagnostic_no_missing_scope_when_present() {
+        let config = config::Repository {
+            types: vec![make_type_with_scope("feat", ScopeRequirement::Required)],
+            scopes: vec![make_scope("lsp")],
+            ..Default::default()
+        };
+        let state = state_with_config("feat(lsp): new feature", config);
+        let diags = state.all_diagnostics();
+
+        assert!(
+            !diags
+                .iter()
+                .any(|d| d.inner.message.contains("Scope is required")),
+            "should not have missing scope diagnostic when scope is present"
+        );
+    }
+
+    #[test]
+    fn test_diagnostic_no_missing_scope_when_optional() {
+        let config = config::Repository {
+            types: vec![make_type_with_scope("feat", ScopeRequirement::Optional)],
+            scopes: vec![make_scope("lsp")],
+            ..Default::default()
+        };
+        let state = state_with_config("feat: new feature", config);
+        let diags = state.all_diagnostics();
+
+        assert!(
+            !diags
+                .iter()
+                .any(|d| d.inner.message.contains("Scope is required")),
+            "should not have missing scope diagnostic when scope is optional"
+        );
+    }
+
+    #[test]
+    fn test_diagnostic_unknown_scope() {
+        let config = config::Repository {
+            types: vec![make_type("feat")],
+            scopes: vec![make_scope("lsp"), make_scope("devops")],
+            ..Default::default()
+        };
+        let state = state_with_config("feat(unknown): new feature", config);
+        let diags = state.all_diagnostics();
+
+        let unknown = diags
+            .iter()
+            .find(|d| d.inner.message.contains("Unknown scope"))
+            .expect("should have unknown scope diagnostic");
+
+        assert!(unknown.inner.message.contains("'unknown'"));
+        assert!(unknown.inner.message.contains("lsp, devops"));
+        assert_eq!(unknown.inner.severity, Some(DiagnosticSeverity::WARNING));
+    }
+
+    #[test]
+    fn test_diagnostic_no_unknown_scope_when_valid() {
+        let config = config::Repository {
+            types: vec![make_type("feat")],
+            scopes: vec![make_scope("lsp")],
+            ..Default::default()
+        };
+        let state = state_with_config("feat(lsp): new feature", config);
+        let diags = state.all_diagnostics();
+
+        assert!(
+            !diags
+                .iter()
+                .any(|d| d.inner.message.contains("Unknown scope")),
+            "should not have unknown scope diagnostic for valid scope"
+        );
+    }
+
+    #[test]
+    fn test_diagnostic_severity_override() {
+        let config = config::Repository {
+            types: vec![make_type("feat")],
+            lint: config::LintConfig {
+                severity: config::LintSeverityConfig {
+                    malformed_header: config::CommitSeverity::Error,
+                    ..Default::default()
+                },
+            },
+            ..Default::default()
+        };
+        let state = state_with_config("bad header", config);
+        let diags = state.all_diagnostics();
+
+        let malformed = diags.first().unwrap();
+        assert_eq!(malformed.inner.severity, Some(DiagnosticSeverity::ERROR));
+    }
+
+    #[test]
+    fn test_diagnostic_second_line_not_empty() {
+        let state = state_with_config("feat(lsp): thing\nstuff here", Default::default());
+        let diags = state.all_diagnostics();
+
+        let second_line = diags
+            .iter()
+            .find(|d| d.inner.message.contains("second line"))
+            .expect("should have second line diagnostic");
+
+        assert_eq!(second_line.inner.range.start.line, 1);
+    }
+
+    #[test]
+    fn test_no_diagnostics_for_valid_commit() {
+        let config = config::Repository {
+            types: vec![make_type("feat")],
+            scopes: vec![make_scope("lsp")],
+            ..Default::default()
+        };
+        let state = state_with_config("feat(lsp): implement the thing", config);
+        let diags = state.all_diagnostics();
+
+        assert!(
+            diags.is_empty(),
+            "valid commit should have no diagnostics: {:?}",
+            diags
+        );
+    }
+
+    #[test]
+    fn test_no_diagnostics_for_empty_document() {
+        let state = state_with_config("", Default::default());
+        let diags = state.all_diagnostics();
+
+        assert!(diags.is_empty());
     }
 }

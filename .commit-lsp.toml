@@ -7,6 +7,7 @@ This means that commit-lsp can offer more to the user.
 It does not include purely internal code additions,
 nor code hidden behind a feature flag (e.g. debug build).
 """
+scope = "required"
 
 [[types]]
 name = "fix"
@@ -15,6 +16,7 @@ description = """
 Commits of this type resolve bugs in existing code.
 They are normally accompanied by a reference to an issue.
 """
+scope = "required"
 
 [[types]]
 name = "docs"
@@ -92,3 +94,9 @@ description = """
 This scope includes commits that adjust the lsp support.
 For example improved hover support or autocompletion.
 """
+
+[lint.severity]
+malformed_header = "warning"
+unknown_type = "error"
+missing_scope = "error"
+unknown_scope = "warning"

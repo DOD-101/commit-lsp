@@ -20,6 +20,7 @@ git-url-parse = "0.4.4"
 gitlab = "0.1710.0"
 regex = "1.10.4"
 reqwest = { version = "0.12.3", features = ["json"] }
+pastey = "0.2"
 secure-string = "0.3.0"
 serde = "1.0.197"
 serde_json = "1.0.116"
