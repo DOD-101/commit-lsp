@@ -82,6 +82,7 @@ impl State {
                 let type_def = self.config.types.iter().find(|t| t.name == header.ty);
                 if let Some(type_def) = type_def
                     && type_def.scope == ScopeRequirement::Required
+                    && header.scope.is_none()
                 {
                     let sev = severity.missing_scope.into();
                     diagnostics.push(Diagnostic::with_severity(
@@ -514,6 +515,12 @@ mod test {
     fn test_diagnostic_malformed_header() {
         let config = config::Repository {
             types: vec![make_type("feat")],
+            lint: config::LintConfig {
+                severity: config::LintSeverityConfig {
+                    malformed_header: config::CommitSeverity::Warning,
+                    ..Default::default()
+                },
+            },
             ..Default::default()
         };
         let state = state_with_config("not a commit header", config);
@@ -535,6 +542,12 @@ mod test {
         let config = config::Repository {
             types: vec![make_type("feat"), make_type("fix")],
             conventional_commit_types: config::ConventionalCommitTypes::None,
+            lint: config::LintConfig {
+                severity: config::LintSeverityConfig {
+                    unknown_type: config::CommitSeverity::Error,
+                    ..Default::default()
+                },
+            },
             ..Default::default()
         };
         let state = state_with_config("perf: optimize stuff", config);
@@ -621,6 +634,12 @@ mod test {
         let config = config::Repository {
             types: vec![make_type_with_scope("feat", ScopeRequirement::Required)],
             scopes: vec![make_scope("lsp")],
+            lint: config::LintConfig {
+                severity: config::LintSeverityConfig {
+                    missing_scope: config::CommitSeverity::Error,
+                    ..Default::default()
+                },
+            },
             ..Default::default()
         };
         let state = state_with_config("feat: new feature", config);

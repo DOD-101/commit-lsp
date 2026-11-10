@@ -9,6 +9,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - *config*: Add `conventional_commit_types` option to control the usage of the
   built-in conventional commit types.
 
+### Fixed
+- *lint*: The `missing_scope` lint is no longer reported
+  when the commit message actually contains a scope.
+
 ## [0.2.1] - 2026-01-16
 
 ### Added
