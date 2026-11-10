@@ -33,10 +33,29 @@ pub struct Repository {
     pub scopes: Vec<CommitElementDefinition>,
 
     #[serde(default)]
+    pub conventional_commit_types: ConventionalCommitTypes,
+
+    #[serde(default)]
     pub lint: LintConfig,
 
     pub issue_tracker_type: Option<IssueTrackerType>,
     pub issue_tracker_url: Option<String>,
+}
+
+/// Controls how the built-in conventional commit types are used.
+///
+/// The built-in types are the well known types of the
+/// [conventional commits](https://www.conventionalcommits.org) convention.
+#[derive(Deserialize, Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum ConventionalCommitTypes {
+    /// Only use the built-in types if the repository defines no types at all.
+    Fallback,
+    /// Always use the built-in types in addition to the repository defined ones.
+    #[default]
+    Extend,
+    /// Never use the built-in types.
+    None,
 }
 
 #[derive(Deserialize, Debug, Clone, Default)]
@@ -55,6 +74,92 @@ pub enum ScopeRequirement {
     #[default]
     Optional,
     Disallowed,
+}
+
+/// The built-in conventional commit types.
+///
+/// These are the well known types of the
+/// [conventional commits](https://www.conventionalcommits.org) convention.
+/// They are used if the `conventional_commit_types` option allows it.
+pub fn conventional_commit_types() -> Vec<CommitElementDefinition> {
+    vec![
+        commit_type(
+            "feat",
+            "A new feature",
+            "Commits of this type introduce new functionality.\n\
+             They add something new that users of the software can benefit from.",
+        ),
+        commit_type(
+            "fix",
+            "A bugfix",
+            "Commits of this type resolve bugs in existing code.\n\
+             They are normally accompanied by a reference to an issue.",
+        ),
+        commit_type(
+            "docs",
+            "New or enhanced documentation",
+            "Commits of this type extend or update documentation.\n\
+             They generally don't change code.",
+        ),
+        commit_type(
+            "style",
+            "Formatting only changes",
+            "Commits of this type only change the formatting of the code.\n\
+             They don't change the behavior of the program.",
+        ),
+        commit_type(
+            "refactor",
+            "Internal code changes without direct user impact",
+            "Commits of this type restructure the code without changing its behavior.\n\
+             For example adding a struct or module in preparation for a new feature.",
+        ),
+        commit_type(
+            "perf",
+            "Performance improvements",
+            "Commits of this type improve the performance of the code.\n\
+             The observable behavior of the program stays the same.",
+        ),
+        commit_type(
+            "test",
+            "New or fixed tests",
+            "Commits of this type add new tests or correct existing ones.",
+        ),
+        commit_type(
+            "build",
+            "Build system or dependency changes",
+            "Commits of this type change the build system or external dependencies.\n\
+             For example updating dependency versions or the build configuration.",
+        ),
+        commit_type(
+            "ci",
+            "Continuous integration changes",
+            "Commits of this type change the continuous integration setup.\n\
+             For example adjustments to the CI pipeline or its configuration files.",
+        ),
+        commit_type(
+            "chore",
+            "General housekeeping in the project",
+            "Commits of this type are general housekeeping in the project.\n\
+             For example adjustments to the tooling around it.\n\
+             They don't touch the code itself.",
+        ),
+        commit_type(
+            "revert",
+            "Reverts a previous commit",
+            "Commits of this type revert a previous commit.\n\
+             They are used to undo changes that turned out to be unwanted.",
+        ),
+    ]
+}
+
+/// Create a commit type definition with an optional scope.
+fn commit_type(name: &str, summary: &str, description: &str) -> CommitElementDefinition {
+    CommitElementDefinition {
+        name: name.to_owned(),
+        summary: summary.to_owned(),
+        description: description.to_owned(),
+        scope: ScopeRequirement::Optional,
+    }
 }
 
 #[derive(Deserialize, Debug, Clone, Default)]
@@ -186,5 +291,162 @@ impl Repository {
         toml::from_str(&text)
             .report(health, "parse config")
             .expect("Failed to parse config!")
+    }
+
+    /// The commit types that are in effect for this repository.
+    ///
+    /// This merges the built-in conventional commit types with the
+    /// repository defined ones, depending on the `conventional_commit_types`
+    /// setting. Types defined by the repository take precedence over the
+    /// built-in ones with the same name.
+    pub fn effective_types(&self) -> Vec<CommitElementDefinition> {
+        match self.conventional_commit_types {
+            ConventionalCommitTypes::None => self.types.clone(),
+            ConventionalCommitTypes::Fallback => {
+                if self.types.is_empty() {
+                    conventional_commit_types()
+                } else {
+                    self.types.clone()
+                }
+            }
+            ConventionalCommitTypes::Extend => {
+                let mut types = self.types.clone();
+                for default in conventional_commit_types() {
+                    if !types.iter().any(|ty| ty.name == default.name) {
+                        types.push(default);
+                    }
+                }
+                types
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    fn repository(types: Vec<CommitElementDefinition>) -> Repository {
+        Repository {
+            types,
+            ..Default::default()
+        }
+    }
+
+    fn custom_type(name: &str) -> CommitElementDefinition {
+        CommitElementDefinition {
+            name: name.to_owned(),
+            summary: format!("custom {name}"),
+            description: format!("custom {name} description"),
+            scope: ScopeRequirement::Optional,
+        }
+    }
+
+    fn names(types: &[CommitElementDefinition]) -> Vec<&str> {
+        types.iter().map(|ty| ty.name.as_str()).collect()
+    }
+
+    #[test]
+    fn test_conventional_commit_types_default_to_extend() {
+        assert_eq!(
+            Repository::default().conventional_commit_types,
+            ConventionalCommitTypes::Extend
+        );
+    }
+
+    #[test]
+    fn test_conventional_commit_types_none() {
+        let config = Repository {
+            conventional_commit_types: ConventionalCommitTypes::None,
+            ..repository(vec![custom_type("wip")])
+        };
+
+        assert_eq!(names(&config.effective_types()), vec!["wip"]);
+    }
+
+    #[test]
+    fn test_conventional_commit_types_fallback_without_configured_types() {
+        let config = Repository {
+            conventional_commit_types: ConventionalCommitTypes::Fallback,
+            ..repository(vec![])
+        };
+
+        assert_eq!(
+            names(&config.effective_types()),
+            names(&conventional_commit_types())
+        );
+    }
+
+    #[test]
+    fn test_conventional_commit_types_fallback_with_configured_types() {
+        let config = Repository {
+            conventional_commit_types: ConventionalCommitTypes::Fallback,
+            ..repository(vec![custom_type("wip")])
+        };
+
+        assert_eq!(names(&config.effective_types()), vec!["wip"]);
+    }
+
+    #[test]
+    fn test_conventional_commit_types_extend() {
+        let config = repository(vec![custom_type("wip")]);
+
+        let types = config.effective_types();
+        let effective = names(&types);
+
+        assert_eq!(effective.first(), Some(&"wip"));
+        for default in conventional_commit_types() {
+            assert!(
+                effective.contains(&default.name.as_str()),
+                "expected '{}' to be part of the effective types",
+                default.name
+            );
+        }
+    }
+
+    #[test]
+    fn test_configured_types_override_conventional_types() {
+        let mut feat = custom_type("feat");
+        feat.scope = ScopeRequirement::Required;
+
+        let config = repository(vec![feat]);
+
+        let effective = config.effective_types();
+        let feats: Vec<_> = effective.iter().filter(|ty| ty.name == "feat").collect();
+
+        assert_eq!(feats.len(), 1, "there should be exactly one 'feat' type");
+        assert_eq!(feats[0].scope, ScopeRequirement::Required);
+        assert_eq!(feats[0].summary, "custom feat");
+    }
+
+    #[test]
+    fn test_parse_conventional_commit_types() {
+        let config: Repository = toml::from_str("conventional_commit_types = \"none\"").unwrap();
+        assert_eq!(
+            config.conventional_commit_types,
+            ConventionalCommitTypes::None
+        );
+
+        let config: Repository =
+            toml::from_str("conventional_commit_types = \"fallback\"").unwrap();
+        assert_eq!(
+            config.conventional_commit_types,
+            ConventionalCommitTypes::Fallback
+        );
+
+        let config: Repository = toml::from_str("conventional_commit_types = \"extend\"").unwrap();
+        assert_eq!(
+            config.conventional_commit_types,
+            ConventionalCommitTypes::Extend
+        );
+    }
+
+    #[test]
+    fn test_parse_without_conventional_commit_types() {
+        let config: Repository = toml::from_str("").unwrap();
+        assert_eq!(
+            config.conventional_commit_types,
+            ConventionalCommitTypes::Extend
+        );
     }
 }

@@ -103,6 +103,78 @@ file-types = [{ glob = "COMMIT_EDITMSG" }, { glob = "MERGE_MSG" }, { glob = "COM
 language-servers = [ "commit-lsp" ]
 ```
 
+## Repository configuration
+
+Project specific settings are stored in a `.commit-lsp.toml` file
+in the root of the repository.
+
+```toml
+# Use the built-in conventional commit types in addition to the ones defined here
+conventional_commit_types = "extend"
+
+[[types]]
+name = "feat"
+summary = "New user facing functionality"
+description = """
+Commits of this type introduce new functionality.
+"""
+scope = "required"
+
+[[scopes]]
+name = "api"
+summary = "Changes to the public API"
+description = """
+Commits of this scope change the public API of the project.
+"""
+```
+
+### Commit types and scopes
+
+Every `[[types]]` and `[[scopes]]` entry consists of a `name`,
+a short `summary` and a longer `description`.
+The summary and the description are shown in the auto completion
+and on hover.
+
+For types the `scope` setting controls whether a scope is `required`,
+`optional`  or `disallowed`.
+
+### Conventional commit types
+
+Commit-lsp knows the well known types of the
+[conventional commits](https://www.conventionalcommits.org) convention:
+
+`feat`, `fix`, `docs`, `style`, `refactor`, `perf`, `test`, `build`, `ci`,
+`chore` and `revert`.
+
+The `conventional_commit_types` option controls how these built-in types
+are used:
+
+| value      | behavior                                                                   |
+|------------|---------------------------------------------------------------------------|
+| `extend`   | (default) The built-in types are always available in addition to the types defined in the config. |
+| `fallback` | The built-in types are only used if the config defines no types at all.   |
+| `none`     | The built-in types are never used.                                        |
+
+If a type is defined in the config and is also one of the built-in types,
+then the definition from the config wins.
+This allows to override the description
+or the scope requirement of a built-in type.
+
+### Lint severities
+
+The severity of the individual lints can be adjusted
+via the `lint.severity` section:
+
+```toml
+[lint.severity]
+malformed_header = "error"
+unknown_type = "warning"
+missing_scope = "hint"
+unknown_scope = "warning"
+```
+
+The available severities are `error`, `warning`, `information` and `hint`.
+
 ## Connecting to a remote issue tracker
 
 Integration of remote issue trackers is controlled via a config file in the users home directory.

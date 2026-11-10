@@ -23,7 +23,10 @@ struct ParsedHeader {
 }
 
 impl State {
-    pub fn new(config: config::Repository) -> Self {
+    pub fn new(mut config: config::Repository) -> Self {
+        // Merge the built-in conventional commit types into the configured ones.
+        config.types = config.effective_types();
+
         Self {
             config,
             lines: Vec::new(),
@@ -531,6 +534,7 @@ mod test {
     fn test_diagnostic_unknown_type() {
         let config = config::Repository {
             types: vec![make_type("feat"), make_type("fix")],
+            conventional_commit_types: config::ConventionalCommitTypes::None,
             ..Default::default()
         };
         let state = state_with_config("perf: optimize stuff", config);
@@ -547,8 +551,12 @@ mod test {
     }
 
     #[test]
-    fn test_diagnostic_unknown_type_with_empty_config() {
-        let state = state_with_config("feat: new feature", Default::default());
+    fn test_diagnostic_unknown_type_with_conventional_types_disabled() {
+        let config = config::Repository {
+            conventional_commit_types: config::ConventionalCommitTypes::None,
+            ..Default::default()
+        };
+        let state = state_with_config("feat: new feature", config);
         let diags = state.all_diagnostics();
 
         let unknown = diags
@@ -558,6 +566,54 @@ mod test {
 
         assert!(unknown.inner.message.contains("'feat'"));
         assert!(!unknown.inner.message.contains("Allowed:"));
+    }
+
+    #[test]
+    fn test_diagnostic_no_unknown_type_for_conventional_types() {
+        let state = state_with_config("feat: new feature", Default::default());
+        let diags = state.all_diagnostics();
+
+        assert!(
+            !diags
+                .iter()
+                .any(|d| d.inner.message.contains("Unknown type")),
+            "conventional types should be known by default: {:?}",
+            diags
+        );
+    }
+
+    #[test]
+    fn test_conventional_types_are_available_for_completion() {
+        let state = state_with_config("", Default::default());
+
+        let types = state.get_commit_types();
+        let names: Vec<_> = types.iter().map(|ty| ty.name.as_str()).collect();
+
+        for expected in ["feat", "fix", "docs", "chore", "revert"] {
+            assert!(
+                names.contains(&expected),
+                "expected '{expected}' to be available: {names:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_configured_type_overrides_conventional_type() {
+        let mut feat = make_type_with_scope("feat", ScopeRequirement::Required);
+        feat.summary = "custom feat".to_owned();
+
+        let config = config::Repository {
+            types: vec![feat],
+            ..Default::default()
+        };
+        let state = state_with_config("feat: new feature", config);
+
+        let types = state.get_commit_types();
+        let feats: Vec<_> = types.iter().filter(|ty| ty.name == "feat").collect();
+
+        assert_eq!(feats.len(), 1, "there should be exactly one 'feat' type");
+        assert_eq!(feats[0].summary, "custom feat");
+        assert_eq!(feats[0].scope, ScopeRequirement::Required);
     }
 
     #[test]
