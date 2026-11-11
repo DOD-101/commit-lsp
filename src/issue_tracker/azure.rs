@@ -1,3 +1,8 @@
+//! Azure DevOps issue tracker.
+//!
+//! Talks to the Azure DevOps REST API directly via `reqwest`. Azure DevOps
+//! calls its issues "work items".
+
 use async_trait::async_trait;
 use reqwest::{Method, StatusCode};
 use secure_string::SecureString;
@@ -5,14 +10,23 @@ use serde::Serialize;
 
 use super::{IssueTrackerAdapter, Ticket, UpstreamError, builder::TrackerConfig};
 
+/// A connection to an Azure DevOps project.
 pub struct AzureDevops {
+    /// The personal access token used for authentication.
     pat: SecureString,
+    /// The organization the project belongs to.
     organization: String,
+    /// The project the work items belong to.
     project: String,
+    /// The HTTP client used for all requests.
     client: reqwest::Client,
 }
 
 impl AzureDevops {
+    /// Create a tracker for the project given in the configuration.
+    ///
+    /// Returns `None` if the url is incomplete or no credentials are
+    /// available.
     pub fn new(config: TrackerConfig) -> Option<Self> {
         Some(Self {
             client: reqwest::Client::new(),
@@ -22,6 +36,7 @@ impl AzureDevops {
         })
     }
 
+    /// The base url of the Azure DevOps REST API for this project.
     fn base_url(&self) -> String {
         format!(
             "https://dev.azure.com/{}/{}/_apis",
@@ -110,13 +125,18 @@ impl IssueTrackerAdapter for AzureDevops {
     }
 }
 
+/// The body of a WIQL query request.
 #[derive(Serialize)]
 struct QueryRequest {
+    /// The WIQL query to execute.
     pub query: String,
 }
 
+/// The body of a work item batch request.
 #[derive(Serialize)]
 struct WorkItemsBatchRequest<'a> {
+    /// The ids of the work items to fetch.
     pub ids: &'a [u64],
+    /// The fields to fetch for each work item.
     pub fields: &'a [&'static str],
 }

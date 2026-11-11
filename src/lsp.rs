@@ -1,3 +1,8 @@
+//! The language server implementation.
+//!
+//! Bridges the LSP protocol to the analysis in [`crate::analysis`] and to the
+//! issue tracker in [`crate::issue_tracker`].
+
 use std::sync::{Arc, Mutex};
 
 use tower_lsp::lsp_types::{
@@ -16,12 +21,24 @@ use crate::analysis::{self, ItemKind};
 use crate::issue_tracker::IssueTracker;
 use crate::text_util::Ellipse as _;
 
+/// The state of the language server.
+///
+/// Holds the client connection, the analysis state of the currently open
+/// document and the optional issue tracker.
 struct Backend {
+    /// The connection to the editor.
     client: Client,
+    /// The analysis state of the open document.
     analysis: Mutex<analysis::State>,
+    /// The issue tracker, if one could be set up.
     tracker: Option<Arc<IssueTracker>>,
 }
 impl Backend {
+    /// Build the completion list for tickets.
+    ///
+    /// When `triggered` is true, the completion was triggered by typing the
+    /// `#` character, in which case the `#` is already part of the text and
+    /// must not be inserted again.
     fn ticket_completion(&self, triggered: bool) -> Result<Option<CompletionResponse>> {
         let Some(remote) = &self.tracker else {
             return Ok(None);
@@ -60,6 +77,10 @@ impl Backend {
 
 #[tower_lsp::async_trait]
 impl LanguageServer for Backend {
+    /// Answer the initialize request.
+    ///
+    /// Advertises the capabilities of the server: full document sync, hover
+    /// and completion.
     async fn initialize(&self, _: InitializeParams) -> Result<InitializeResult> {
         Ok(InitializeResult {
             capabilities: ServerCapabilities {
@@ -85,6 +106,10 @@ impl LanguageServer for Backend {
         })
     }
 
+    /// Handle the initialized notification.
+    ///
+    /// Fetches the tickets in the background, so that they are available for
+    /// completion right away.
     async fn initialized(&self, _: InitializedParams) {
         if let Some(tracker) = &self.tracker {
             let tracker = tracker.clone();
@@ -105,10 +130,16 @@ impl LanguageServer for Backend {
         }
     }
 
+    /// Handle the shutdown request.
+    ///
+    /// There is nothing to clean up, the process exits after the response.
     async fn shutdown(&self) -> Result<()> {
         Ok(())
     }
 
+    /// Handle a document that was opened.
+    ///
+    /// Analyses the document and publishes the resulting diagnostics.
     async fn did_open(&self, params: DidOpenTextDocumentParams) {
         let text = params.text_document.text;
 
@@ -128,6 +159,10 @@ impl LanguageServer for Backend {
             .await;
     }
 
+    /// Handle a change to an open document.
+    ///
+    /// The server requested full document sync, so the change contains the
+    /// whole new text.
     async fn did_change(&self, params: DidChangeTextDocumentParams) {
         let text = &params
             .content_changes
@@ -151,6 +186,10 @@ impl LanguageServer for Backend {
             .await;
     }
 
+    /// Answer a hover request.
+    ///
+    /// Shows the description of the commit type or scope under the cursor, or
+    /// the details of the referenced ticket.
     async fn hover(&self, par: HoverParams) -> Result<Option<Hover>> {
         info!("Hover request");
         let pos = par.text_document_position_params.position;
@@ -223,6 +262,10 @@ impl LanguageServer for Backend {
         }))
     }
 
+    /// Answer a completion request.
+    ///
+    /// In the header line, commit types and scopes are completed. Everywhere
+    /// else, tickets are completed.
     async fn completion(&self, params: CompletionParams) -> Result<Option<CompletionResponse>> {
         let leading_char = {
             let analysis = self.analysis.lock().unwrap();
@@ -267,6 +310,7 @@ impl LanguageServer for Backend {
     }
 }
 
+/// Run the language server on stdin/stdout until the client disconnects.
 pub async fn run_stdio(analysis: analysis::State, remote: Option<IssueTracker>) {
     let stdin = tokio::io::stdin();
     let stdout = tokio::io::stdout();

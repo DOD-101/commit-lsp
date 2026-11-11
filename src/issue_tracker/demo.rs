@@ -1,18 +1,30 @@
+//! A demo issue tracker.
+//!
+//! Reads tickets from a folder of files instead of talking to a real tracker.
+//! Each file is named after the ticket id. The first line of the file is the
+//! title, the remaining lines are the description.
+
 use std::{fs::File, io::Read as _, path::PathBuf};
 
 use async_trait::async_trait;
 
 use super::{IssueTrackerAdapter, Ticket, UpstreamError};
 
+/// An issue tracker that reads tickets from a local folder.
 pub struct DemoAdapter {
+    /// The folder that holds the ticket files.
     source_folder: PathBuf,
 }
 
 impl DemoAdapter {
+    /// Create a tracker that reads from the given folder.
     pub fn new(source_folder: PathBuf) -> Self {
         Self { source_folder }
     }
 
+    /// Load a single ticket from the folder.
+    ///
+    /// Returns `None` if there is no file for the given id.
     fn load_ticket(&self, id: u64) -> Option<Ticket> {
         let file = self.source_folder.join(id.to_string());
 

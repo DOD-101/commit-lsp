@@ -29,3 +29,16 @@ toml = "0.8.12"
 tower-lsp = "0.20.0"
 tracing = "0.1.40"
 tracing-subscriber = "0.3.18"
+
+[lints.rust]
+missing_docs = "warn"
+
+[lints.rustdoc]
+broken_intra_doc_links = "warn"
+private_intra_doc_links = "warn"
+invalid_html_tags = "warn"
+missing_crate_level_docs = "warn"
+redundant_explicit_links = "warn"
+
+[lints.clippy]
+missing_docs_in_private_items = "warn"

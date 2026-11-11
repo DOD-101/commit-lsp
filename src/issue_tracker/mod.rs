@@ -1,3 +1,11 @@
+//! Access to the tickets of the remote issue tracker.
+//!
+//! The tracker itself is abstracted behind the [`IssueTrackerAdapter`] trait.
+//! An adapter for each supported tracker lives in its own module.
+//!
+//! [`IssueTracker`] wraps an adapter and adds a cache in front of it, so that
+//! hover and completion requests do not hit the network for every ticket.
+
 use std::string::FromUtf8Error;
 use std::{collections::BTreeMap, sync::Mutex};
 
@@ -16,12 +24,19 @@ mod demo;
 mod github;
 mod gitlab;
 
+/// A connection to the issue tracker of the current repository.
+///
+/// Wraps the tracker specific adapter and caches the tickets that were
+/// retrieved from it.
 pub struct IssueTracker {
+    /// The tracker specific implementation.
     remote: Box<dyn IssueTrackerAdapter>,
+    /// The tickets that were retrieved so far, by id.
     ticket_cache: Mutex<BTreeMap<u64, Ticket>>,
 }
 
 impl IssueTracker {
+    /// Create a tracker for the given adapter.
     fn new(adapter: Box<dyn IssueTrackerAdapter>) -> Self {
         Self {
             remote: adapter,
@@ -29,6 +44,10 @@ impl IssueTracker {
         }
     }
 
+    /// Retrieve all tickets from the tracker and fill the cache with them.
+    ///
+    /// This is called once after the server was initialized, so that
+    /// completions are available without waiting for a network round trip.
     pub async fn request_ticket_information(&self) -> Result<Vec<Ticket>, UpstreamError> {
         let ids = self.remote.list_ticket_numbers().await?;
 
@@ -42,6 +61,7 @@ impl IssueTracker {
         Ok(tickets)
     }
 
+    /// Get all tickets that are currently cached.
     pub fn list_tickets(&self) -> Vec<Ticket> {
         self.ticket_cache
             .lock()
@@ -51,6 +71,11 @@ impl IssueTracker {
             .collect()
     }
 
+    /// Get the details of a single ticket.
+    ///
+    /// The cache is consulted first. Unknown tickets are requested from the
+    /// tracker and added to the cache. Returns `None` if the tracker does not
+    /// know the ticket.
     pub async fn get_ticket_details(&self, id: u64) -> Result<Option<Ticket>, UpstreamError> {
         if let Some(ticket) = self.ticket_cache.lock().unwrap().get(&id) {
             return Ok(Some(ticket.clone()));
@@ -69,31 +94,43 @@ impl IssueTracker {
     }
 }
 
+/// A ticket of the issue tracker.
+///
+/// The same representation is used for all trackers, so that the rest of the
+/// application does not need to know which tracker a ticket came from.
 #[derive(Debug, Clone)]
 pub struct Ticket {
+    /// The id of the ticket within its tracker.
     id: u64,
+    /// The short title of the ticket.
     title: String,
+    /// The long description of the ticket.
     text: String,
 }
 
 impl Ticket {
+    /// Create a new ticket.
     pub(super) fn new(id: u64, title: String, text: String) -> Self {
         Self { id, title, text }
     }
 
+    /// Get the id of the ticket.
     pub fn id(&self) -> u64 {
         self.id
     }
 
+    /// Get the short title of the ticket.
     pub fn title(&self) -> &str {
         self.title.as_ref()
     }
 
+    /// Get the long description of the ticket.
     pub fn text(&self) -> &str {
         self.text.as_ref()
     }
 }
 
+/// An error that occurred while talking to the issue tracker.
 #[derive(Debug)]
 pub enum UpstreamError {
     /// Input/Output with the remote failed (e.g. no internet connection).
@@ -171,8 +208,13 @@ impl From<GitlabError> for UpstreamError {
 
 impl std::error::Error for UpstreamError {}
 
+/// The abstract interface to an issue tracker.
+///
+/// Implemented once per supported tracker. All methods are fallible, so that
+/// network and authentication problems can be reported to the user.
 #[async_trait]
 trait IssueTrackerAdapter: Send + Sync {
+    /// List the ids of all tickets assigned to the current user.
     async fn list_ticket_numbers(&self) -> Result<Vec<u64>, UpstreamError>;
 
     /// Request additional detail (like title or description) for the given IDs from upstream.

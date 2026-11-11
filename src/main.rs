@@ -1,3 +1,48 @@
+//! `commit-lsp` is a language server that validates and assists with
+//! conventional commit messages.
+//!
+//! # Actions
+//!
+//! See [`cli::Action`] for different actions. Or run `commit-lsp help`.
+//!
+//! ## Module overview
+//!
+//! | Module | Responsibility |
+//! |---|---|
+//! | [`cli`] | Command line parsing. Defines the available actions. |
+//! | [`config`] | The user and repository configuration files. Defines commit types, scopes and lint severities. |
+//! | [`analysis`] | The core logic. Parses a commit message and derives diagnostics from it. |
+//! | [`lsp`] | The LSP server. Bridges the editor protocol to [`analysis`] and the issue tracker. |
+//! | [`issue_tracker`] | Access to tickets of the remote issue tracker (GitHub, GitLab, Azure DevOps). |
+//! | [`git`] | Queries the local git repository for the remote url and the repository root. |
+//! | [`healthcheck`] | Collects and prints the results of environment checks. |
+//! | [`text_util`] | Small string helpers and the lazily initialized [`regex!`] macro. |
+//!
+//! ## Data flow
+//!
+//! Startup loads two configuration files: a per-user one and a per-repository
+//! one. The repository configuration defines which commit types and scopes are
+//! valid, and how severe each lint should be. The user configuration defines
+//! per-remote settings, most importantly how credentials for the issue tracker
+//! are obtained.
+//!
+//! The remote url of the current repository determines which issue tracker
+//! adapter is used. The adapter is wrapped in an [`issue_tracker::IssueTracker`],
+//! which caches tickets so that hovers and completions do not hit the network
+//! for every request.
+//!
+//! While the server runs, the editor sends the full document text on every
+//! change. The text is handed to an [`analysis::State`], which parses the
+//! header line and produces diagnostics. Diagnostics are published back to the
+//! editor. Hover and completion requests are answered from the same state and
+//! the ticket cache.
+//!
+//! ## Extension points
+//!
+//! New issue trackers are added by implementing the internal
+//! `IssueTrackerAdapter` trait in a new module of [`issue_tracker`] and
+//! adding a variant to [`issue_tracker::IssueTrackerType`].
+
 use std::{fs::File, io::Read, process::ExitCode, sync::Mutex};
 
 use clap::Parser as _;
@@ -20,6 +65,10 @@ pub mod git;
 
 pub mod text_util;
 
+/// Entry point of the binary.
+///
+/// Parses the command line and dispatches to the selected action.
+/// Returns a non-zero exit code only when the `lint` action found diagnostics.
 #[tokio::main]
 async fn main() -> ExitCode {
     let cli = Cli::parse();
@@ -85,6 +134,10 @@ async fn main() -> ExitCode {
     ExitCode::SUCCESS
 }
 
+/// Analyse a commit message and print the diagnostics to stdout.
+///
+/// Used by the `lint` action. The exit code signals whether the message
+/// produced any diagnostics.
 fn analyse_commit(config: config::Repository, text: &str) -> ExitCode {
     let mut state = analysis::State::new(config);
     state.update_text(text);
@@ -101,6 +154,12 @@ fn analyse_commit(config: config::Repository, text: &str) -> ExitCode {
     }
 }
 
+/// Set up the issue tracker for the current repository.
+///
+/// The tracker type is taken from the remote specific user configuration when
+/// present, otherwise it is guessed from the remote url. Returns `None` when
+/// no tracker could be set up, in which case the server still works but offers
+/// no ticket support.
 fn initialize_issue_tracker(
     config: &config::User,
     health: &mut HealthReport,

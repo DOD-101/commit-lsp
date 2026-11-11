@@ -169,7 +169,7 @@ via the `lint.severity` section:
 [lint.severity]
 malformed_header = "error"
 unknown_type = "warning"
-missing_scope = "hint"
+missing_scope = "hint" # only fires for type.scope = "required"
 unknown_scope = "warning"
 ```
 

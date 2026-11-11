@@ -1,3 +1,7 @@
+//! GitLab issue tracker.
+//!
+//! Uses the official `gitlab` crate to talk to the GitLab API.
+
 use async_trait::async_trait;
 use gitlab::api::{AsyncQuery, issues::IssueState};
 use secure_string::SecureString;
@@ -6,14 +10,23 @@ use tokio::sync::OnceCell;
 
 use super::{IssueTrackerAdapter, Ticket, UpstreamError, builder::TrackerConfig};
 
+/// A connection to a GitLab instance.
 pub struct Gitlab {
+    /// The API client, created lazily.
     client: OnceCell<gitlab::AsyncGitlab>,
+    /// The host of the GitLab instance.
     host: String,
+    /// The API token.
     token: SecureString,
+    /// The project, in the form `owner/name`.
     project: String,
 }
 
 impl Gitlab {
+    /// Create a tracker for the project given in the configuration.
+    ///
+    /// Returns `None` if the url is incomplete or no credentials are
+    /// available.
     pub fn new(config: TrackerConfig) -> Option<Self> {
         let project = format!("{}/{}", config.url.owner?, config.url.name);
         Some(Self {
@@ -24,6 +37,7 @@ impl Gitlab {
         })
     }
 
+    /// Get the API client, creating it on first use.
     async fn client(&self) -> Result<&gitlab::AsyncGitlab, UpstreamError> {
         Ok(self
             .client
@@ -66,9 +80,13 @@ impl IssueTrackerAdapter for Gitlab {
     }
 }
 
+/// A GitLab issue as returned by the API.
 #[derive(Deserialize, Clone, Debug)]
 struct Issue {
+    /// The id of the issue within its project.
     iid: u64,
+    /// The issue title.
     title: String,
+    /// The issue description.
     description: String,
 }

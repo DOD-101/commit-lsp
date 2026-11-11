@@ -1,3 +1,12 @@
+//! The core analysis of commit messages.
+//!
+//! [`State`] holds the text of a commit message together with the
+//! configuration of the repository. It parses the header line and derives
+//! diagnostics, completions and hover information from it.
+//!
+//! This module is deliberately free of any LSP transport concerns. The
+//! [`crate::lsp`] module translates the results into protocol messages.
+
 use std::fmt::Display;
 
 use tower_lsp::lsp_types::{self, DiagnosticSeverity, Position, Range};
@@ -8,21 +17,38 @@ use crate::{
     regex,
 };
 
+/// The state of a commit message being edited.
+///
+/// Holds the text of the document and the configuration it is checked against.
+/// The text is split into lines and the header line is parsed eagerly, so that
+/// later queries do not have to parse it again.
 pub struct State {
+    /// The configuration of the repository the commit belongs to.
     config: config::Repository,
+    /// The lines of the commit message.
     lines: Vec<String>,
+    /// The parsed header line, if the first line could be parsed.
     header: Option<ParsedHeader>,
 }
 
+/// The parsed representation of the header line of a commit message.
 struct ParsedHeader {
+    /// The commit type, e.g. `feat`.
     ty: String,
+    /// The scope of the commit, if present.
     scope: Option<String>,
     // is_breaking: bool,
+    /// The range of the commit type in the document.
     ty_range: Range,
+    /// The range of the scope in the document, if present.
     scope_range: Option<Range>,
 }
 
 impl State {
+    /// Create a new state for the given repository configuration.
+    ///
+    /// The built-in conventional commit types are merged into the configured
+    /// ones according to the `conventional_commit_types` setting.
     pub fn new(mut config: config::Repository) -> Self {
         // Merge the built-in conventional commit types into the configured ones.
         config.types = config.effective_types();
@@ -34,6 +60,9 @@ impl State {
         }
     }
 
+    /// Replace the text of the document and re-parse the header.
+    ///
+    /// This is called on every change reported by the editor.
     pub fn update_text(&mut self, new_text: &str) {
         self.lines = new_text.lines().map(ToOwned::to_owned).collect();
 
@@ -55,6 +84,11 @@ impl State {
         }
     }
 
+    /// Compute all diagnostics for the current text.
+    ///
+    /// Checks the format of the header, whether the commit type and scope are
+    /// known, whether a required scope is missing and whether the second line
+    /// is empty.
     pub fn all_diagnostics(&self) -> Vec<Diagnostic> {
         let mut diagnostics = Vec::new();
         let severity = &self.config.lint.severity;
@@ -190,6 +224,10 @@ impl State {
         line.chars().nth(pos.character as usize)
     }
 
+    /// Get the definition of the commit type used in the header.
+    ///
+    /// Returns `None` if the header could not be parsed or the type is
+    /// unknown.
     pub fn commit_type_info(&self) -> Option<CommitElementDefinition> {
         let header = self.header.as_ref()?;
         self.config
@@ -199,6 +237,9 @@ impl State {
             .cloned()
     }
 
+    /// Get the definition of the scope used in the header.
+    ///
+    /// Returns `None` if the header has no scope or the scope is unknown.
     pub fn commit_scope_info(&self) -> Option<CommitElementDefinition> {
         let header = self.header.as_ref()?;
         let scope = header.scope.as_ref()?;
@@ -209,14 +250,20 @@ impl State {
             .cloned()
     }
 
+    /// Get all commit types that can be completed.
+    ///
+    /// This includes the built-in conventional commit types, unless they were
+    /// disabled in the configuration.
     pub fn get_commit_types(&self) -> &[CommitElementDefinition] {
         &self.config.types
     }
 
+    /// Get all scopes that can be completed.
     pub fn get_commit_scopes(&self) -> &[CommitElementDefinition] {
         &self.config.scopes
     }
 
+    /// The range covering the whole line with the given index.
     fn full_line(&self, idx: u32) -> Range {
         Range::new(
             Position::new(idx, 0),
@@ -224,6 +271,7 @@ impl State {
         )
     }
 
+    /// The range covering the given character range within a line.
     fn partial_line(&self, line: u32, range: std::ops::Range<usize>) -> Range {
         Range::new(
             Position::new(line, range.start as u32),
@@ -253,6 +301,11 @@ impl State {
     }
 }
 
+/// Parse the header line of a commit message.
+///
+/// Expects the conventional commit format `type(scope)!: subject`.
+/// Returns the commit type, the optional scope and whether the change is
+/// marked as breaking. Returns `None` if the line does not match.
 fn parse_header(first_line: &str) -> Option<(&str, Option<&str>, bool)> {
     let header_format =
         regex!(r#"(?P<ty>[a-z]+)(?:\((?P<scope>[^)]+)\))?(?P<breaking>!)?: (?P<subject>.*)$"#);
@@ -281,12 +334,18 @@ fn substr_offset<'needle, 'haystack: 'needle>(
     delta..delta + contained.len()
 }
 
+/// A problem found in a commit message.
+///
+/// Wraps an LSP diagnostic, so that the severity and the source are set
+/// consistently for all diagnostics.
 #[derive(Debug)]
 pub struct Diagnostic {
+    /// Inner wrapped type
     inner: lsp_types::Diagnostic,
 }
 
 impl Diagnostic {
+    /// Create a diagnostic without an explicit severity.
     pub fn new(range: Range, message: impl ToString) -> Self {
         Self {
             inner: lsp_types::Diagnostic {
@@ -303,6 +362,7 @@ impl Diagnostic {
         }
     }
 
+    /// Create a diagnostic with the given severity.
     pub fn with_severity(
         range: Range,
         message: impl ToString,
@@ -339,9 +399,15 @@ impl Display for Diagnostic {
     }
 }
 
+/// An element of interest in the commit text.
+///
+/// Produced by [`State::lookup`], which determines what is under the cursor.
 pub struct Item {
+    /// What kind of element this is.
     pub kind: ItemKind,
+    /// The text of the element.
     pub text: String,
+    /// The range of the element in the document.
     pub range: Range,
 }
 
@@ -351,7 +417,9 @@ pub enum ItemKind {
     Ty,
     /// The commit scope
     Scope,
-    /// A reference to a ticket/issue/etc
+    /// A reference to a ticket/issue/etc.
+    ///
+    /// The contained number is the id of the ticket in the issue tracker.
     Ref(u64),
 }
 

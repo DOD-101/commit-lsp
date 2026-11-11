@@ -1,7 +1,10 @@
+//! Small helpers for working with text.
+
 use std::borrow::Cow;
 
 /// Truncate and ellipse strings in a human-friendly way.
 pub trait Ellipse {
+    /// The type of the truncated string.
     type Output;
 
     /// Truncate to a length of `len` extended grapheme clusters and place the given

@@ -1,3 +1,8 @@
+//! GitHub issue tracker.
+//!
+//! Talks to the GitHub REST API directly via `reqwest`. Only the issues that
+//! are assigned to the current user are considered.
+
 use std::sync::OnceLock;
 
 use async_trait::async_trait;
@@ -8,27 +13,42 @@ use tracing::info;
 
 use super::{IssueTrackerAdapter, Ticket, UpstreamError, builder::TrackerConfig};
 
+/// A connection to the GitHub issue tracker.
 pub struct Github {
+    /// The login of the current user, looked up lazily.
     username: OnceLock<String>,
+    /// The API token, if one was configured.
     token: Option<SecureString>,
+    /// The owner of the repository.
     owner: String,
+    /// The name of the repository.
     repo: String,
+    /// The HTTP client used for all requests.
     client: reqwest::Client,
 }
 
+/// The response of the GitHub issue list endpoint.
 #[derive(Deserialize, Debug, Clone)]
 struct ListIssuesResponse {
+    /// The issue number.
     number: u64,
+    /// The issue title.
     title: String,
+    /// The issue body, which may be missing.
     body: Option<String>,
 }
 
+/// The response of the GitHub user endpoint.
 #[derive(Deserialize, Debug, Clone)]
 struct UserResponse {
+    /// The login of the user.
     login: String,
 }
 
 impl Github {
+    /// Create a tracker for the repository given in the configuration.
+    ///
+    /// Returns `None` if the url does not contain an owner.
     pub fn new(config: TrackerConfig) -> Option<Self> {
         let owner = config.url.owner.clone()?;
         let repo = config.url.name.clone();
@@ -43,6 +63,10 @@ impl Github {
         })
     }
 
+    /// Get the login of the current user.
+    ///
+    /// Without a token, the owner of the repository is assumed to be the user.
+    /// Otherwise the login is looked up once and then cached.
     async fn get_username(&self) -> Result<String, UpstreamError> {
         let Some(token) = &self.token else {
             return Ok(self.owner.clone());

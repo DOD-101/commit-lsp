@@ -1,3 +1,14 @@
+//! Configuration of `commit-lsp`.
+//!
+//! There are two configuration files with different scopes.
+//!
+//! * The *user* configuration lives in the platform specific configuration
+//!   directory and holds settings that apply to all repositories of the user.
+//!   Most importantly it maps git remotes to issue tracker settings.
+//! * The *repository* configuration lives at the root of the git repository
+//!   and holds settings that apply to a single project, such as the allowed
+//!   commit types and scopes.
+
 use std::{fs::File, io::Read as _};
 
 use directories::ProjectDirs;
@@ -11,34 +22,67 @@ use crate::{
     issue_tracker::IssueTrackerType,
 };
 
+/// The user wide configuration.
+///
+/// Loaded from the platform specific configuration directory. This file is
+/// optional; a missing file yields the default configuration.
 #[derive(Deserialize, Debug, Clone, Default)]
 pub struct User {
+    /// Per remote overrides.
+    ///
+    /// The first entry whose `host` is contained in the remote url is used.
     pub remotes: Vec<Remote>,
 }
 
+/// Settings that apply to a single git remote.
 #[derive(Deserialize, Debug, Clone)]
 pub struct Remote {
+    /// The host of the remote.
+    ///
+    /// Matched as a substring against the remote url, so `github.com` matches
+    /// both `git@github.com:...` and `https://github.com/...`.
     pub host: String,
+    /// A command that prints the credentials for the issue tracker.
+    ///
+    /// The first element is the executable, the rest are its arguments. The
+    /// output is trimmed and used as the API token. Storing credentials this
+    /// way keeps them out of the configuration file.
     pub credentials_command: Option<Vec<String>>,
 
+    /// The issue tracker to use for this remote.
+    ///
+    /// When unset, the tracker type is guessed from the url.
     pub issue_tracker_type: Option<IssueTrackerType>,
+    /// An alternative url to use for the issue tracker API.
+    ///
+    /// Useful when the git remote and the tracker api live at different urls.
     pub issue_tracker_url: Option<String>,
 }
 
+/// The configuration of a single repository.
+///
+/// Loaded from the `.commit-lsp.toml` file in the repository root. This file
+/// is optional; a missing file yields the default configuration.
 #[derive(Deserialize, Debug, Clone, Default)]
 pub struct Repository {
+    /// The commit types allowed in this repository.
     #[serde(default)]
     pub types: Vec<CommitElementDefinition>,
+    /// The scopes allowed in this repository.
     #[serde(default)]
     pub scopes: Vec<CommitElementDefinition>,
 
+    /// How the built-in conventional commit types are combined with `types`.
     #[serde(default)]
     pub conventional_commit_types: ConventionalCommitTypes,
 
+    /// Settings for the individual lints.
     #[serde(default)]
     pub lint: LintConfig,
 
+    /// The issue tracker to use for this repository.
     pub issue_tracker_type: Option<IssueTrackerType>,
+    /// An alternative url to use for the issue tracker API.
     pub issue_tracker_url: Option<String>,
 }
 
@@ -58,21 +102,34 @@ pub enum ConventionalCommitTypes {
     None,
 }
 
+/// The definition of a commit element.
+///
+/// The same type is used for commit types and for scopes. A commit type
+/// additionally uses [`CommitElementDefinition::scope`] to express whether a
+/// scope is expected for that type.
 #[derive(Deserialize, Debug, Clone, Default)]
 pub struct CommitElementDefinition {
+    /// The name of the element, as it appears in the commit header.
     pub name: String,
+    /// A one line description, shown as the detail of a completion item.
     pub summary: String,
+    /// A longer description, shown as the documentation of a completion item.
     pub description: String,
+    /// Whether a scope is required, optional or not allowed for this type.
     #[serde(default)]
     pub scope: ScopeRequirement,
 }
 
+/// Whether a scope may, must or must not be used with a commit type.
 #[derive(Deserialize, Debug, Clone, Default, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum ScopeRequirement {
+    /// The type must be used with a scope.
     Required,
+    /// The type may be used with or without a scope.
     #[default]
     Optional,
+    /// The type must not be used with a scope.
     Disallowed,
 }
 
@@ -81,6 +138,8 @@ pub enum ScopeRequirement {
 /// These are the well known types of the
 /// [conventional commits](https://www.conventionalcommits.org) convention.
 /// They are used if the `conventional_commit_types` option allows it.
+///
+/// All of them allow an optional scope.
 pub fn conventional_commit_types() -> Vec<CommitElementDefinition> {
     vec![
         commit_type(
@@ -162,18 +221,30 @@ fn commit_type(name: &str, summary: &str, description: &str) -> CommitElementDef
     }
 }
 
+/// Configuration of the individual lints.
+///
+/// Currently there is only the `severity` section, which controls how
+/// prominent each lint is reported.
 #[derive(Deserialize, Debug, Clone, Default)]
 pub struct LintConfig {
+    /// The severity of each lint.
     #[serde(default)]
     pub severity: LintSeverityConfig,
 }
 
+/// The severity with which a lint is reported.
+///
+/// Maps onto the severities defined by the LSP specification.
 #[derive(Deserialize, Debug, Clone, Copy)]
 #[serde(rename_all = "lowercase")]
 pub enum CommitSeverity {
+    /// The commit message is invalid.
     Error,
+    /// The commit message is questionable.
     Warning,
+    /// The commit message deviates from the recommended style.
     Information,
+    /// The commit message could be improved.
     Hint,
 }
 
@@ -188,10 +259,16 @@ impl From<CommitSeverity> for lsp_types::DiagnosticSeverity {
     }
 }
 
+/// Defines the severity configuration struct and the default severity of each lint.
 macro_rules! lints {
     ($( $field:ident: $default:expr ),* $(,)?) => {
         pastey::paste! {
+            /// The severity of each individual lint.
+            ///
+            /// Every field corresponds to one lint and holds the severity with
+            /// which that lint is reported.
             #[derive(Deserialize, Debug, Clone, Copy)]
+            #[allow(missing_docs)]
             pub struct LintSeverityConfig {
                 $(
                     #[serde(default = "default_" $field)]
@@ -220,6 +297,10 @@ lints! {
 }
 
 impl User {
+    /// Load the user configuration from the default location.
+    ///
+    /// A missing file is not an error; the default configuration is used
+    /// instead.
     pub fn load_default_file(health: &mut HealthReport) -> Self {
         health.set_context("User Configuration");
 
@@ -261,6 +342,11 @@ impl User {
 }
 
 impl Repository {
+    /// Load the repository configuration from the default location.
+    ///
+    /// The file is expected at `.commit-lsp.toml` in the root of the git
+    /// repository. A missing file is not an error; the default configuration
+    /// is used instead.
     pub fn load_default_file(health: &mut HealthReport) -> Self {
         health.set_context("Repository Configuration");
 

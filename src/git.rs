@@ -1,3 +1,9 @@
+//! Queries the local git repository.
+//!
+//! The server needs two pieces of information from git: the url of the
+//! `origin` remote, to find the issue tracker, and the root of the repository,
+//! to find the configuration file.
+
 use git_url_parse::GitUrl;
 use std::{
     path::{Path, PathBuf},
@@ -22,6 +28,11 @@ pub fn guess_repo_url() -> Result<GitUrl, UpstreamError> {
     Ok(GitUrl::parse(url?.trim())?)
 }
 
+/// Get the root folder of the repository.
+///
+/// For a normal checkout this is the output of `git rev-parse --show-toplevel`.
+/// Inside a linked worktree the repository root is the main worktree, so that
+/// the configuration file is shared between all worktrees of a repository.
 pub fn get_repo_root() -> Result<PathBuf, UpstreamError> {
     let cmd = Command::new("git")
         .args(["rev-parse", "--show-toplevel"])
